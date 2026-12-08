@@ -1,0 +1,13 @@
+# Changelog
+
+All notable changes to autoupdate, newest first. Versions follow [Semantic Versioning](https://semver.org).
+
+## 0.2.0 (2026-12-08)
+
+### Added
+- Optional webhook notifications: set `AUTOUPDATE_WEBHOOK_URL` to get a JSON message after each update, rollback or failed update. Its `text` field works with Slack- and Mattermost-style incoming webhooks as-is.
+
+## 0.1.0 (2026-12-07)
+
+### Added
+- Keeps containers labelled `autoupdate.enable=true` on the latest image of their tag, rolling back when the new container does not start (#1).

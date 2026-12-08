@@ -103,6 +103,9 @@ func run(once bool) error {
 		Poll:          2 * time.Second,
 		Log:           log,
 	}
+	if url := env("AUTOUPDATE_WEBHOOK_URL", ""); url != "" {
+		u.Notify = Webhook{URL: url}.Send
+	}
 
 	// Updates run on their own context: a stop signal ends the loop after
 	// the current pass instead of leaving a container half replaced.
@@ -121,7 +124,7 @@ func run(once bool) error {
 
 	stop, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
-	log.Info("autoupdate started", "version", version, "interval", interval, "label", u.Label+"=true")
+	log.Info("autoupdate started", "version", version, "interval", interval, "label", u.Label+"=true", "webhook", u.Notify != nil)
 	for {
 		res, err := u.RunOnce(work)
 		if err != nil {

@@ -30,6 +30,9 @@ type Updater struct {
 	// Poll is how often to check the new container while waiting.
 	Poll time.Duration
 	Log  *slog.Logger
+	// Notify, when set, is called after each update, rollback or failed
+	// update. Errors are logged; they never stop an update.
+	Notify func(context.Context, Event) error
 }
 
 // Result of one pass.
@@ -121,7 +124,12 @@ func (u *Updater) Update(ctx context.Context, id string) (bool, error) {
 		HostConfig:      c.HostConfig,
 		EndpointsConfig: endpoints(c),
 	}
-	if err := u.replace(ctx, c, name, body); err != nil {
+	if rolledBack, err := u.replace(ctx, c, name, body); err != nil {
+		kind := EventFailed
+		if rolledBack {
+			kind = EventRolledBack
+		}
+		u.notify(ctx, newEvent(kind, name, ref.String(), c.Image, latest.ID, err))
 		return false, err
 	}
 	u.Log.Info("updated", "container", name, "image", ref.String(), "id", short(latest.ID))
@@ -130,33 +138,36 @@ func (u *Updater) Update(ctx context.Context, id string) (bool, error) {
 			u.Log.Debug("old image kept", "image", short(c.Image), "err", err)
 		}
 	}
+	u.notify(ctx, newEvent(EventUpdated, name, ref.String(), c.Image, latest.ID, nil))
 	return true, nil
 }
 
 // replace stops the container, starts a new one in its place, and puts the
-// old one back if the new one does not come up.
-func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, body CreateBody) error {
+// old one back if the new one does not come up. rolledBack reports that the
+// old container is running again after a failed replace.
+func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, body CreateBody) (rolledBack bool, err error) {
 	oldName := name + "-autoupdate-old"
 	if err := u.Engine.Stop(ctx, c.ID, stopTimeout(c.Config)); err != nil {
-		return fmt.Errorf("stop: %w", err)
+		return false, fmt.Errorf("stop: %w", err)
 	}
 	if err := u.Engine.Rename(ctx, c.ID, oldName); err != nil {
-		return errors.Join(fmt.Errorf("rename: %w", err), u.restart(ctx, c.ID))
+		rerr := u.restart(ctx, c.ID)
+		return rerr == nil, errors.Join(fmt.Errorf("rename: %w", err), rerr)
 	}
-	rollback := func(cause error, newID string) error {
+	rollback := func(cause error, newID string) (bool, error) {
 		if newID != "" {
 			if err := u.Engine.Remove(ctx, newID); err != nil {
 				cause = errors.Join(cause, fmt.Errorf("remove new container: %w", err))
 			}
 		}
 		if err := u.Engine.Rename(ctx, c.ID, name); err != nil {
-			return errors.Join(cause, fmt.Errorf("rollback rename: %w", err))
+			return false, errors.Join(cause, fmt.Errorf("rollback rename: %w", err))
 		}
 		if err := u.restart(ctx, c.ID); err != nil {
-			return errors.Join(cause, err)
+			return false, errors.Join(cause, err)
 		}
 		u.Log.Warn("rolled back to the old container", "container", name)
-		return cause
+		return true, cause
 	}
 	newID, err := u.Engine.Create(ctx, name, body)
 	if err != nil {
@@ -171,7 +182,17 @@ func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, bo
 	if err := u.Engine.Remove(ctx, c.ID); err != nil {
 		u.Log.Warn("could not remove the old container", "container", oldName, "err", err)
 	}
-	return nil
+	return false, nil
+}
+
+// notify sends e to Notify, if set, and logs a failure to send.
+func (u *Updater) notify(ctx context.Context, e Event) {
+	if u.Notify == nil {
+		return
+	}
+	if err := u.Notify(ctx, e); err != nil {
+		u.Log.Warn("notification not sent", "container", e.Container, "event", e.Event, "err", err)
+	}
 }
 
 func (u *Updater) restart(ctx context.Context, id string) error {

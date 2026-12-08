@@ -7,6 +7,7 @@ Keeps Docker containers on the latest image of their tag. Label a container `aut
 - **Opt-in:** only labelled containers are touched.
 - **Same settings:** env, volumes, ports, networks and aliases, labels (including Docker Compose's), restart policy and limits carry over; the new image's own defaults (env, command, labels) apply.
 - **Safe:** rollback on a failed start or health check; works through a [socket proxy](https://github.com/Tecnativa/docker-socket-proxy), so autoupdate itself never sees the Docker socket.
+- **Notifies:** optional webhook after each update, rollback or failed update.
 - **Small:** one static Go binary on an empty image, no dependencies.
 
 ## Quick start
