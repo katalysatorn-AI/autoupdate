@@ -2,6 +2,11 @@
 
 All notable changes to autoupdate, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.3.1 (2026-12-09)
+
+### Changed
+- The project moved to the `katalysatorn-AI` GitHub organization. Images are now published as `ghcr.io/katalysatorn-ai/autoupdate`; switch your compose file to the new name. The old `ghcr.io/katalysatorn/autoupdate` images stay available but get no new releases.
+
 ## 0.3.0 (2026-12-08)
 
 ### Added

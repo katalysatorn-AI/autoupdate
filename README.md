@@ -13,7 +13,7 @@ Keeps Docker containers on the latest image of their tag. Label a container `aut
 ## Quick start
 
 ```sh
-curl -O https://raw.githubusercontent.com/katalysatorn/autoupdate/main/compose.example.yml
+curl -O https://raw.githubusercontent.com/katalysatorn-AI/autoupdate/main/compose.example.yml
 docker compose -f compose.example.yml up -d
 ```
 

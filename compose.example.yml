@@ -5,7 +5,7 @@
 # Opt a container in with the label  autoupdate.enable: "true"
 services:
   autoupdate:
-    image: ghcr.io/katalysatorn/autoupdate:latest
+    image: ghcr.io/katalysatorn-ai/autoupdate:latest
     container_name: autoupdate
     restart: unless-stopped
     depends_on: [socket-proxy]
