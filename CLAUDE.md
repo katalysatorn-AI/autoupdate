@@ -30,4 +30,4 @@ reading the old image's config before pulling.
 
 SemVer; the version comes from the `vX.Y.Z` tag (no version file). Tag the
 merge commit, push the tag, `gh release create`. CI publishes
-`ghcr.io/katalysatorn/autoupdate:X.Y.Z`, `X.Y` and `latest`.
+`ghcr.io/katalysatorn-ai/autoupdate:X.Y.Z`, `X.Y` and `latest`.

@@ -22,7 +22,7 @@ Mount the socket into autoupdate and run it as root:
 ```yaml
 services:
   autoupdate:
-    image: ghcr.io/katalysatorn/autoupdate:latest
+    image: ghcr.io/katalysatorn-ai/autoupdate:latest
     restart: unless-stopped
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
