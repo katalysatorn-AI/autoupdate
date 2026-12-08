@@ -27,6 +27,7 @@ type fakeEngine struct {
 	exitAfter  bool   // new containers exit right after starting
 	health     string // health status new containers report
 	pullErr    map[string]error
+	failUndo   bool // renaming a container back to its own name fails
 }
 
 func newFake() *fakeEngine {
@@ -112,6 +113,9 @@ func (f *fakeEngine) Stop(_ context.Context, id string, _ int) error {
 
 func (f *fakeEngine) Rename(_ context.Context, id, name string) error {
 	f.calls = append(f.calls, "rename "+id+" "+name)
+	if f.failUndo && !strings.HasSuffix(name, "-autoupdate-old") {
+		return errors.New("rename refused")
+	}
 	for _, c := range f.containers {
 		if c.Name == "/"+name && c.ID != id {
 			return errors.New("name in use")
@@ -398,5 +402,64 @@ func TestParseRef(t *testing.T) {
 		if r.Registry() != want {
 			t.Errorf("%s registry = %s", in, r.Registry())
 		}
+	}
+}
+
+// recorder collects the events an Updater sends.
+func recorder(u *Updater, sendErr error) *[]Event {
+	var got []Event
+	u.Notify = func(_ context.Context, e Event) error { got = append(got, e); return sendErr }
+	return &got
+}
+
+func TestNotifies(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(*fakeEngine)
+		want  string
+	}{
+		{"updated", func(*fakeEngine) {}, EventUpdated},
+		{"rolled back", func(f *fakeEngine) { f.failStart = true }, EventRolledBack},
+		{"failed", func(f *fakeEngine) { f.failStart = true; f.failUndo = true }, EventFailed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup()
+			tc.setup(f)
+			u := updater(f)
+			got := recorder(u, nil)
+			u.RunOnce(context.Background())
+			if len(*got) != 1 {
+				t.Fatalf("want 1 event, got %+v", *got)
+			}
+			e := (*got)[0]
+			if e.Event != tc.want || e.Container != "app" || e.Image != ref || e.From != "old" || e.To != "new" || e.Text == "" {
+				t.Fatalf("event %+v", e)
+			}
+			if (tc.want == EventUpdated) != (e.Error == "") {
+				t.Fatalf("error field %q for %s", e.Error, tc.want)
+			}
+		})
+	}
+}
+
+func TestNoNotificationWhenNothingChanges(t *testing.T) {
+	f := setup()
+	f.registry[ref] = "sha256:old"
+	u := updater(f)
+	got := recorder(u, nil)
+	u.RunOnce(context.Background())
+	if len(*got) != 0 {
+		t.Fatalf("unexpected events %+v", *got)
+	}
+}
+
+func TestNotifyErrorDoesNotFailUpdate(t *testing.T) {
+	f := setup()
+	u := updater(f)
+	recorder(u, errors.New("down"))
+	res, err := u.RunOnce(context.Background())
+	if err != nil || res.Updated != 1 || res.Failed != 0 {
+		t.Fatalf("res %+v err %v", res, err)
 	}
 }
