@@ -52,7 +52,7 @@ Set `AUTOUPDATE_WEBHOOK_URL` to get a message when autoupdate changes a containe
 }
 ```
 
-- `event` is `updated` (the new container runs), `rolled_back` (the new container did not come up; the old one runs again) or `failed` (the old container could not be brought back: check it).
+- `event` is `updated` (the new container runs), `rolled_back` (the new container did not come up; the old one runs again) or `failed` (the old container could not be brought back: check it). `recreated` means a container that shares an updated container's network was recreated on its own image to join the new one; see [containers that share a network](03-how-it-works.md#containers-that-share-a-network).
 - `from` and `to` are the old and new image IDs. `error` is left out for `updated`.
 - `text` is a one-line summary. Slack- and Mattermost-style incoming webhooks show it as the message, so their URL works as-is. Other services may need a small relay.
 

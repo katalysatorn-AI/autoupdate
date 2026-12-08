@@ -182,10 +182,16 @@ func (c *Client) call(ctx context.Context, method, path string, q url.Values, bo
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+// ListContainers lists the running containers with this label key, or all
+// running containers for "".
 func (c *Client) ListContainers(ctx context.Context, label string) ([]ContainerSummary, error) {
-	f, _ := json.Marshal(map[string][]string{"label": {label}})
+	q := url.Values{}
+	if label != "" {
+		f, _ := json.Marshal(map[string][]string{"label": {label}})
+		q.Set("filters", string(f))
+	}
 	var out []ContainerSummary
-	err := c.call(ctx, http.MethodGet, "/containers/json", url.Values{"filters": {string(f)}}, nil, &out)
+	err := c.call(ctx, http.MethodGet, "/containers/json", q, nil, &out)
 	return out, err
 }
 

@@ -15,6 +15,7 @@ const (
 	EventUpdated    = "updated"     // the new container is up; the old one is gone
 	EventRolledBack = "rolled_back" // the new container did not come up; the old one runs again
 	EventFailed     = "failed"      // the update failed and the old container may not be running
+	EventRecreated  = "recreated"   // recreated on the same image to rejoin the network of an updated container
 )
 
 // Event describes one update attempt that changed (or tried to change) a
@@ -40,6 +41,8 @@ func newEvent(kind, container, image, from, to string, cause error) Event {
 	switch kind {
 	case EventUpdated:
 		e.Text = fmt.Sprintf("autoupdate: updated %s to %s (%s)", container, image, e.To)
+	case EventRecreated:
+		e.Text = fmt.Sprintf("autoupdate: recreated %s (%s) to rejoin the network of an updated container", container, image)
 	case EventRolledBack:
 		e.Text = fmt.Sprintf("autoupdate: updating %s to %s (%s) failed, the old container runs again: %s", container, image, e.To, e.Error)
 	default:
