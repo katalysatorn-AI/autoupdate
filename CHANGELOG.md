@@ -2,6 +2,14 @@
 
 All notable changes to autoupdate, newest first. Versions follow [Semantic Versioning](https://semver.org).
 
+## 0.3.0 (2026-12-08)
+
+### Added
+- Containers that share an updated container's network (`network_mode: container:<name>` or `service:<name>`) are recreated to join the new one, instead of being left without a network. They keep their image and settings, and are reported as `recreated` to the webhook (#3).
+
+### Fixed
+- The end-to-end test uses its own label, so it no longer checks other labelled containers on the same Docker (#3).
+
 ## 0.2.0 (2026-12-08)
 
 ### Added

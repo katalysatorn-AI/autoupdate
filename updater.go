@@ -84,6 +84,11 @@ func firstOr(s []string, d string) string {
 // whether the container was replaced.
 func (u *Updater) Update(ctx context.Context, id string) (bool, error) {
 	c, err := u.Engine.InspectContainer(ctx, id)
+	if errors.Is(err, ErrNotFound) {
+		// Replaced earlier in this pass (it shared an updated container's
+		// network); its new container is checked next time.
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -124,7 +129,14 @@ func (u *Updater) Update(ctx context.Context, id string) (bool, error) {
 		HostConfig:      c.HostConfig,
 		EndpointsConfig: endpoints(c),
 	}
-	if rolledBack, err := u.replace(ctx, c, name, body); err != nil {
+	// Containers in this one's network namespace, found while it still
+	// exists: they lose their network when it is replaced.
+	deps, err := u.dependants(ctx, c)
+	if err != nil {
+		u.Log.Warn("could not look for containers sharing the network", "container", name, "err", err)
+	}
+	newID, rolledBack, err := u.replace(ctx, c, name, body)
+	if err != nil {
 		kind := EventFailed
 		if rolledBack {
 			kind = EventRolledBack
@@ -139,37 +151,124 @@ func (u *Updater) Update(ctx context.Context, id string) (bool, error) {
 		}
 	}
 	u.notify(ctx, newEvent(EventUpdated, name, ref.String(), c.Image, latest.ID, nil))
+	for _, d := range deps {
+		u.recreateDependant(ctx, d, newID, name)
+	}
 	return true, nil
+}
+
+// networkOf is the container whose network namespace c joins
+// (network_mode: container:<name or ID>, or compose's service:<name>, which
+// compose turns into container:<ID>), or "" if it has its own.
+func networkOf(c *ContainerJSON) string {
+	mode, _ := c.HostConfig["NetworkMode"].(string)
+	target, _ := strings.CutPrefix(mode, "container:")
+	if target == mode {
+		return ""
+	}
+	return strings.TrimPrefix(target, "/")
+}
+
+// joins reports whether d is in the network namespace of the container
+// with this ID and name. Docker accepts a name, a full ID or an ID prefix.
+func joins(d *ContainerJSON, id, name string) bool {
+	t := networkOf(d)
+	return t != "" && d.ID != id && (t == name || strings.HasPrefix(id, t))
+}
+
+// dependants lists the running containers, labelled or not, that share c's
+// network namespace.
+func (u *Updater) dependants(ctx context.Context, c *ContainerJSON) ([]*ContainerJSON, error) {
+	list, err := u.Engine.ListContainers(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("list containers: %w", err)
+	}
+	name := strings.TrimPrefix(c.Name, "/")
+	var out []*ContainerJSON
+	for _, s := range list {
+		if s.ID == c.ID {
+			continue
+		}
+		d, err := u.Engine.InspectContainer(ctx, s.ID)
+		if err != nil {
+			return out, fmt.Errorf("inspect %s: %w", short(s.ID), err)
+		}
+		if joins(d, c.ID, name) {
+			out = append(out, d)
+		}
+	}
+	return out, nil
+}
+
+// recreateDependant recreates d, which shared the network namespace of the
+// container that was just replaced (now newID), so it joins the new
+// one. A restart is not enough: Docker stores container:<name> as the ID
+// it named when d was created, which is now the removed container. d keeps
+// its settings and image tag.
+func (u *Updater) recreateDependant(ctx context.Context, d *ContainerJSON, newID, target string) {
+	name := strings.TrimPrefix(d.Name, "/")
+	image, _ := d.Config["Image"].(string)
+	if u.Self != "" && strings.HasPrefix(d.ID, u.Self) {
+		u.Log.Warn("shares the network of an updated container; restart it by hand", "container", name, "of", target)
+		return
+	}
+	cfg := make(map[string]any, len(d.Config))
+	for k, v := range d.Config {
+		cfg[k] = v
+	}
+	// Docker refuses these with a shared network namespace; inspect shows
+	// the namespace's own.
+	delete(cfg, "Hostname")
+	delete(cfg, "Domainname")
+	hc := make(map[string]any, len(d.HostConfig))
+	for k, v := range d.HostConfig {
+		hc[k] = v
+	}
+	if t := networkOf(d); t != target {
+		hc["NetworkMode"] = "container:" + newID // was the old ID
+	}
+	u.Log.Info("recreating, it shares the network of an updated container", "container", name, "of", target)
+	if _, rolledBack, err := u.replace(ctx, d, name, CreateBody{Config: cfg, HostConfig: hc}); err != nil {
+		kind := EventFailed
+		if rolledBack {
+			kind = EventRolledBack
+		}
+		u.Log.Error("recreating a container that shares the network failed", "container", name, "of", target, "err", err)
+		u.notify(ctx, newEvent(kind, name, image, d.Image, d.Image, err))
+		return
+	}
+	u.Log.Info("recreated", "container", name, "of", target)
+	u.notify(ctx, newEvent(EventRecreated, name, image, d.Image, d.Image, nil))
 }
 
 // replace stops the container, starts a new one in its place, and puts the
 // old one back if the new one does not come up. rolledBack reports that the
 // old container is running again after a failed replace.
-func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, body CreateBody) (rolledBack bool, err error) {
+func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, body CreateBody) (newID string, rolledBack bool, err error) {
 	oldName := name + "-autoupdate-old"
 	if err := u.Engine.Stop(ctx, c.ID, stopTimeout(c.Config)); err != nil {
-		return false, fmt.Errorf("stop: %w", err)
+		return "", false, fmt.Errorf("stop: %w", err)
 	}
 	if err := u.Engine.Rename(ctx, c.ID, oldName); err != nil {
 		rerr := u.restart(ctx, c.ID)
-		return rerr == nil, errors.Join(fmt.Errorf("rename: %w", err), rerr)
+		return "", rerr == nil, errors.Join(fmt.Errorf("rename: %w", err), rerr)
 	}
-	rollback := func(cause error, newID string) (bool, error) {
+	rollback := func(cause error, newID string) (string, bool, error) {
 		if newID != "" {
 			if err := u.Engine.Remove(ctx, newID); err != nil {
 				cause = errors.Join(cause, fmt.Errorf("remove new container: %w", err))
 			}
 		}
 		if err := u.Engine.Rename(ctx, c.ID, name); err != nil {
-			return false, errors.Join(cause, fmt.Errorf("rollback rename: %w", err))
+			return "", false, errors.Join(cause, fmt.Errorf("rollback rename: %w", err))
 		}
 		if err := u.restart(ctx, c.ID); err != nil {
-			return false, errors.Join(cause, err)
+			return "", false, errors.Join(cause, err)
 		}
 		u.Log.Warn("rolled back to the old container", "container", name)
-		return true, cause
+		return "", true, cause
 	}
-	newID, err := u.Engine.Create(ctx, name, body)
+	newID, err = u.Engine.Create(ctx, name, body)
 	if err != nil {
 		return rollback(fmt.Errorf("create: %w", err), "")
 	}
@@ -182,7 +281,7 @@ func (u *Updater) replace(ctx context.Context, c *ContainerJSON, name string, bo
 	if err := u.Engine.Remove(ctx, c.ID); err != nil {
 		u.Log.Warn("could not remove the old container", "container", oldName, "err", err)
 	}
-	return false, nil
+	return newID, false, nil
 }
 
 // notify sends e to Notify, if set, and logs a failure to send.

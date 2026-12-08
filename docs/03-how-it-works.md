@@ -20,8 +20,14 @@ The new container gets the old container's configuration as Docker reports it, m
 - **Taken from the new image:** environment variables, command, entrypoint, working directory, labels, exposed ports and volumes that the old image defined and you didn't change. So a new release's new defaults apply.
 - **Dropped:** the generated hostname (the container ID) and addresses Docker assigned at runtime.
 
+## Containers that share a network
+
+A container can join another container's network (`network_mode: container:<name>`, or `service:<name>` in Compose), as a VPN client's sidecars do. Docker saves that as the other container's ID, so when that container is recreated they are left without a network, and a restart doesn't help.
+
+So after a container is updated, autoupdate recreates every running container that shares its network, labelled or not, so they join the new one. Each keeps its settings and its image (it isn't pulled), is checked and rolled back like an update, and is reported as `recreated` (or `rolled_back` / `failed`) to the [webhook](02-configuration.md#notifications). A rolled-back update leaves them alone.
+
 ## Limits
 
-- Containers that share another container's network (`network_mode: container:<name>` or `service:<name>`) lose it while that container is recreated; restart them afterwards, or don't label the container they depend on.
+- Containers that share the network of autoupdate's own container are not recreated; restart them by hand.
 - Containers are updated one at a time, in no particular order.
 - Only running containers are checked.

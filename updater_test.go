@@ -60,7 +60,7 @@ func (f *fakeEngine) ListContainers(_ context.Context, label string) ([]Containe
 		for k, v := range c.Config["Labels"].(map[string]any) {
 			labels[k] = v.(string)
 		}
-		if _, ok := labels[label]; ok && c.State.Running {
+		if _, ok := labels[label]; (ok || label == "") && c.State.Running {
 			out = append(out, ContainerSummary{ID: c.ID, Names: []string{c.Name}, Labels: labels})
 		}
 	}
@@ -461,5 +461,99 @@ func TestNotifyErrorDoesNotFailUpdate(t *testing.T) {
 	res, err := u.RunOnce(context.Background())
 	if err != nil || res.Updated != 1 || res.Failed != 0 {
 		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+// sidecar adds a running container in another one's network namespace.
+func sidecar(f *fakeEngine, id, name, mode string, labels map[string]string) {
+	f.local["ghcr.io/example/vpn-client:latest"] = "sha256:side"
+	f.addImage("sha256:side", map[string]any{})
+	f.run(id, name, "ghcr.io/example/vpn-client:latest", labels, map[string]any{"Hostname": appID[:12], "Env": []any{"KEEP=1"}})
+	f.containers[id].HostConfig = map[string]any{"NetworkMode": mode, "Binds": []any{"/srv/side:/data"}}
+	f.containers[id].NetworkSettings.Networks = nil
+}
+
+func TestRecreatesContainersSharingTheNetwork(t *testing.T) {
+	const byID, byName, plain = "c1c1c1c1c1c1" + "0000000000000000000000000000000000000000000000000000", "c2c2c2c2c2c2" + "0000000000000000000000000000000000000000000000000000", "c3c3c3c3c3c3" + "0000000000000000000000000000000000000000000000000000"
+	f := setup()
+	sidecar(f, byID, "by-id", "container:"+appID, nil)
+	sidecar(f, byName, "by-name", "container:app", nil)
+	sidecar(f, plain, "plain", "app_default", nil)
+	u := updater(f)
+	events := recorder(u, nil)
+	res, err := u.RunOnce(context.Background())
+	if err != nil || res != (Result{Checked: 1, Updated: 1}) {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+	app := f.byName("app")
+	for name, want := range map[string]string{"by-id": "container:" + app.ID, "by-name": "container:app"} {
+		c := f.byName(name)
+		if c == nil || c.ID == byID || c.ID == byName || !c.State.Running {
+			t.Fatalf("%s not recreated: %+v", name, c)
+		}
+		if got := c.HostConfig["NetworkMode"]; got != want {
+			t.Errorf("%s NetworkMode = %v, want %s", name, got, want)
+		}
+		if _, ok := c.Config["Hostname"]; ok {
+			t.Errorf("%s keeps Hostname, which Docker refuses with a shared network", name)
+		}
+		if !reflect.DeepEqual(c.Config["Env"], []any{"KEEP=1"}) || c.Config["Image"] != "ghcr.io/example/vpn-client:latest" || c.HostConfig["Binds"] == nil {
+			t.Errorf("%s lost settings: %+v %+v", name, c.Config, c.HostConfig)
+		}
+	}
+	if f.containers[byID] != nil || f.containers[byName] != nil {
+		t.Fatal("old dependants left behind")
+	}
+	if f.containers[plain] == nil {
+		t.Fatal("a container with its own network was recreated")
+	}
+	if slices.Contains(f.calls, "pull ghcr.io/example/vpn-client:latest") {
+		t.Fatal("dependants keep their image; they are not pulled")
+	}
+	var kinds []string
+	for _, e := range *events {
+		kinds = append(kinds, e.Event+" "+e.Container)
+	}
+	slices.Sort(kinds)
+	if want := []string{"recreated by-id", "recreated by-name", "updated app"}; !reflect.DeepEqual(kinds, want) {
+		t.Fatalf("events %v, want %v", kinds, want)
+	}
+}
+
+func TestLabelledDependantReplacedEarlierInThePassIsNotAFailure(t *testing.T) {
+	// The sidecar sorts after app, so the pass reaches it after it was
+	// recreated for app.
+	const side = "ffffffffffff0000000000000000000000000000000000000000000000000000"
+	f := setup()
+	sidecar(f, side, "side", "container:"+appID, map[string]string{"autoupdate.enable": "true"})
+	f.registry["ghcr.io/example/vpn-client:latest"] = "sha256:side"
+	res, err := updater(f).RunOnce(context.Background())
+	if err != nil || res.Failed != 0 || res.Updated != 1 {
+		t.Fatalf("res %+v err %v", res, err)
+	}
+}
+
+func TestNoDependantsWhenUpdateRollsBack(t *testing.T) {
+	const side = "c1c1c1c1c1c10000000000000000000000000000000000000000000000000000"
+	f := setup()
+	f.failStart = true
+	sidecar(f, side, "side", "container:"+appID, nil)
+	updater(f).RunOnce(context.Background())
+	if f.containers[side] == nil {
+		t.Fatal("dependant recreated although the update rolled back")
+	}
+}
+
+func TestJoins(t *testing.T) {
+	d := func(mode string) *ContainerJSON {
+		return &ContainerJSON{ID: "dd", HostConfig: map[string]any{"NetworkMode": mode}}
+	}
+	for mode, want := range map[string]bool{
+		"container:app": true, "container:/app": true, "container:" + appID: true, "container:" + appID[:12]: true,
+		"container:other": false, "container:" + otherID: false, "app_default": false, "host": false, "": false,
+	} {
+		if got := joins(d(mode), appID, "app"); got != want {
+			t.Errorf("joins(%q) = %v, want %v", mode, got, want)
+		}
 	}
 }
